@@ -1,6 +1,6 @@
 """Constants for pymiele."""
 
-VERSION = "0.6.3"
+VERSION = "0.6.4"
 
 MIELE_API = "https://api.mcs3.miele.com/v1"
 
