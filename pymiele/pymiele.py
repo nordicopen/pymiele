@@ -30,7 +30,6 @@ USER_AGENT_BASE = f"Pymiele/{VERSION}"
 INITIAL_BACKOFF = 5  # Initial backoff time in seconds
 MAX_BACKOFF = 300  # Maximum backoff time in seconds
 
-
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -293,7 +292,7 @@ class MieleAPI:
                     _LOGGER.error("Listen event: %s", ex)
 
             delay = backoff + random.uniform(0, 2)
-            _LOGGER.debug("Reconnecting SSE in %.0f s", delay)
+            _LOGGER.debug("Reconnecting SSE in %.2f s", delay)
             await asyncio.sleep(delay)
             backoff = min(backoff * 2, MAX_BACKOFF)
 
