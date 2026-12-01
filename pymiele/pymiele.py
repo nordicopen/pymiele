@@ -5,12 +5,21 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 import asyncio
 from collections.abc import Callable, Coroutine
+from enum import StrEnum
 import json
 from json.decoder import JSONDecodeError
 import logging
+import random
 from typing import Any
 
-from aiohttp import ClientResponse, ClientResponseError, ClientSession, ClientTimeout
+from aiohttp import (
+    ClientConnectionError,
+    ClientPayloadError,
+    ClientResponse,
+    ClientResponseError,
+    ClientSession,
+    ClientTimeout,
+)
 from aiohttp.http_exceptions import TransferEncodingError
 
 from .const import AIO_TIMEOUT, VERSION
@@ -18,7 +27,20 @@ from .const import AIO_TIMEOUT, VERSION
 CONTENT_TYPE = "application/json"
 USER_AGENT_BASE = f"Pymiele/{VERSION}"
 
+INITIAL_BACKOFF = 5  # Initial backoff time in seconds
+MAX_BACKOFF = 300  # Maximum backoff time in seconds
+
 _LOGGER = logging.getLogger(__name__)
+
+
+class Logged(StrEnum):
+    """Enum class for logging states."""
+
+    PING = "ping"
+    CLIENT_RESPONSE = "client_response"
+    JSON_DECODE = "json_decode"
+    STREAM_INTERRUPTED = "stream_interrupted"
+    UNEXPECTED_EXCEPTION = "unexpected_exception"
 
 
 class MieleAPI:
@@ -191,6 +213,9 @@ class MieleAPI:
         actions_callback: Callable[[dict[str, Any]], Any] | None = None,
     ) -> Callable[[], Coroutine[Any, Any, None]]:
         """Listen to events, apply changes to object and call callback with event."""
+
+        backoff = INITIAL_BACKOFF
+        logged: list[Logged] = []
         while True:
             try:
                 access_token = await self.auth.async_get_access_token()
@@ -202,7 +227,7 @@ class MieleAPI:
                         "Authorization": f"Bearer {access_token}",
                     },
                 ) as resp:
-                    # _LOGGER.debug("Starting listening for events: %s", resp.status)
+                    resp.raise_for_status()
                     while True:
                         # add 120s timeout for reading event data, ping is every 20s
                         # if ping is not received, then connection must be closed and re-initialized
@@ -212,9 +237,11 @@ class MieleAPI:
                             )
                         except asyncio.exceptions.TimeoutError:
                             resp.close()
-                            _LOGGER.warning(
-                                "Ping timeout, closing connection and restarting"
-                            )
+                            if Logged.PING not in logged:
+                                _LOGGER.warning(
+                                    "Ping timeout, closing connection and restarting"
+                                )
+                                logged.append(Logged.PING)
                             break
                         data_line = await resp.content.readline()
                         await resp.content.readline()  # Empty line
@@ -235,21 +262,39 @@ class MieleAPI:
                             pass
                         else:
                             _LOGGER.error("Unknown event type: %s", event_type)
+                        backoff = INITIAL_BACKOFF
+                        logged = []
 
             except ClientResponseError as ex:
-                _LOGGER.error("SSE: %s - %s", ex.status, ex.message)
-                await asyncio.sleep(5)
+                if Logged.CLIENT_RESPONSE not in logged:
+                    _LOGGER.warning("SSE: %s - %s", ex.status, ex.message)
+                    logged.append(Logged.CLIENT_RESPONSE)
             except JSONDecodeError as ex:
-                _LOGGER.error(
-                    "JSON decode error: %s, Pos: %s, Doc: %s", ex.msg, ex.pos, ex.doc
-                )
-                await asyncio.sleep(5)
-            except TransferEncodingError as ex:
-                _LOGGER.debug("SSE: %s", ex)
-                await asyncio.sleep(5)
+                if Logged.JSON_DECODE not in logged:
+                    _LOGGER.error(
+                        "JSON decode error: %s, Pos: %s, Doc: %s",
+                        ex.msg,
+                        ex.pos,
+                        ex.doc,
+                    )
+                    logged.append(Logged.JSON_DECODE)
+            except (
+                TransferEncodingError,
+                ClientConnectionError,
+                ClientPayloadError,
+            ) as ex:
+                if Logged.STREAM_INTERRUPTED not in logged:
+                    _LOGGER.debug("SSE stream interrupted: %s", ex)
+                    logged.append(Logged.STREAM_INTERRUPTED)
             except Exception as ex:  # pylint: disable=broad-except
-                _LOGGER.error("Listen event: %s", ex)
-                await asyncio.sleep(5)
+                if Logged.UNEXPECTED_EXCEPTION not in logged:
+                    logged.append(Logged.UNEXPECTED_EXCEPTION)
+                    _LOGGER.error("Listen event: %s", ex)
+
+            delay = backoff + random.uniform(0, 2)
+            _LOGGER.debug("Reconnecting SSE in %.2f s", delay)
+            await asyncio.sleep(delay)
+            backoff = min(backoff * 2, MAX_BACKOFF)
 
 
 class MieleException(Exception):
