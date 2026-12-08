@@ -30,6 +30,10 @@ USER_AGENT_BASE = f"Pymiele/{VERSION}"
 INITIAL_BACKOFF = 5  # Initial backoff time in seconds
 MAX_BACKOFF = 300  # Maximum backoff time in seconds
 
+RETRY_STATUS_CODES = frozenset({500, 502, 503, 504})
+GET_MAX_RETRIES = 2
+GET_RETRY_BACKOFF = 0.5  # Base backoff time in seconds for transient GET retries
+
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -50,82 +54,63 @@ class MieleAPI:
         """Initialize the API and store the auth so we can make requests."""
         self.auth = auth
 
+    async def _get_json(self, path: str) -> Any:
+        """Send a GET request and return JSON, retrying transient 5xx errors."""
+        attempt = 0
+        while True:
+            try:
+                async with asyncio.timeout(AIO_TIMEOUT):
+                    res = await self.auth.request(
+                        "GET", path, headers={"Accept": "application/json"}
+                    )
+                    res.raise_for_status()
+                    return await res.json()
+            except ClientResponseError as err:
+                if err.status not in RETRY_STATUS_CODES or attempt >= GET_MAX_RETRIES:
+                    raise
+                attempt += 1
+                delay = GET_RETRY_BACKOFF * (2 ** (attempt - 1)) + random.uniform(
+                    0, 0.25
+                )
+                _LOGGER.debug(
+                    "Transient HTTP %s on GET %s, retrying in %.2f s (attempt %d/%d)",
+                    err.status,
+                    path,
+                    delay,
+                    attempt,
+                    GET_MAX_RETRIES,
+                )
+                await asyncio.sleep(delay)
+
     async def get_devices(self, serial: str | None = None) -> dict:
         """Get one or all device(s)."""
         serial_str = "" if serial is None else f"/{serial}"
-        async with asyncio.timeout(AIO_TIMEOUT):
-            res = await self.auth.request(
-                "GET", f"/devices{serial_str}", headers={"Accept": "application/json"}
-            )
-            res.raise_for_status()
-        return await res.json()
+        return await self._get_json(f"/devices{serial_str}")
 
     async def get_actions(self, serial: str) -> dict:
         """Get actions for a device."""
-        async with asyncio.timeout(AIO_TIMEOUT):
-            res = await self.auth.request(
-                "GET",
-                f"/devices/{serial}/actions",
-                headers={"Accept": "application/json"},
-            )
-            res.raise_for_status()
-        return await res.json()
+        return await self._get_json(f"/devices/{serial}/actions")
 
     async def get_programs(self, serial: str) -> dict:
         """Get programs for a device."""
-        async with asyncio.timeout(AIO_TIMEOUT):
-            res = await self.auth.request(
-                "GET",
-                f"/devices/{serial}/programs",
-                headers={"Accept": "application/json"},
-            )
-            res.raise_for_status()
-        return await res.json()
+        return await self._get_json(f"/devices/{serial}/programs")
 
     async def get_rooms(self, serial: str) -> dict:
         """Get rooms for a device."""
-        async with asyncio.timeout(AIO_TIMEOUT):
-            res = await self.auth.request(
-                "GET",
-                f"/devices/{serial}/rooms",
-                headers={"Accept": "application/json"},
-            )
-            res.raise_for_status()
-        return await res.json()
+        return await self._get_json(f"/devices/{serial}/rooms")
 
     async def get_filling_levels(self, serial: str | None = None) -> dict:
         """Get consumables filling levels for all devices or for a specific device."""
         serial_str = "" if serial is None else f"/{serial}"
-        async with asyncio.timeout(AIO_TIMEOUT):
-            res = await self.auth.request(
-                "GET",
-                f"/devices{serial_str}/fillingLevels",
-                headers={"Accept": "application/json"},
-            )
-            res.raise_for_status()
-        return await res.json()
+        return await self._get_json(f"/devices{serial_str}/fillingLevels")
 
     async def get_failure_details(self, serial: str) -> dict:
         """Get failure details for a device."""
-        async with asyncio.timeout(AIO_TIMEOUT):
-            res = await self.auth.request(
-                "GET",
-                f"/devices/{serial}/failureDetails",
-                headers={"Accept": "application/json"},
-            )
-            res.raise_for_status()
-        return await res.json()
+        return await self._get_json(f"/devices/{serial}/failureDetails")
 
     async def get_camera(self, serial: str) -> dict:
         """Get camera image for a device."""
-        async with asyncio.timeout(AIO_TIMEOUT):
-            res = await self.auth.request(
-                "GET",
-                f"/devices/{serial}/camera",
-                headers={"Accept": "application/json"},
-            )
-            res.raise_for_status()
-        return await res.json()
+        return await self._get_json(f"/devices/{serial}/camera")
 
     async def set_target_temperature(
         self, serial: str, temperature: float, zone: int = 1
